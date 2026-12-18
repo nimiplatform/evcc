@@ -1,0 +1,78 @@
+schema_version: 2
+manifest_role: submitted-input
+profile: standalone
+app_id: io.github.nimiplatform.evcc
+public_slug: evcc
+carriers:
+  - managed-web
+  - web
+routing_mode: spa
+surface_tone: auto
+access_mode: guest-preview
+locales:
+  en:
+    display_name: evcc
+    summary: Local-first solar EV charging and home energy studio with live animated Energy Flow, surplus-PV simulator, 1P/3P wallbox modes, 24h dynamic tariff optimizer, CO2 sessions ledger, on-demand AI Charge Strategist, and cross-app energy integration.
+  zh:
+    display_name: evcc 光伏充电与家庭能源工作室
+    summary: 本地优先的光伏 EV 充电与家庭能源工作室，提供实时动态能量流、余电光伏模拟、1P/3P 充电桩控制、24 小时分时电价优化、充电与减碳台账、按需 AI 充电策略师及跨应用能源集成。
+app_access:
+  - runtime.consume
+  - integration.provide
+ai_slots:
+  - slot_id: energy_optimizer
+    capability_contract: text.generate
+    label: AI Solar & EV Charge Strategist
+    description: Builds structured EV charging schedules from natural-language trip constraints and dynamic grid tariffs, and audits charging sessions for solar self-consumption and cost savings.
+    required: true
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4482
+  web:
+    command: pnpm run dev:web-renderer
+    local_port: 4482
+safety_profile:
+  intended_audience: general
+  content_descriptors: []
+  ai:
+    direct_interaction: true
+    interaction_notice: present
+    risk_features: []
+    subject_notice: not-applicable
+    outputs:
+      - modality: text
+        exposure: exportable
+        publication_control: not-applicable
+        in_product_notice: present
+        export_visible_marking: absent
+        machine_readable_marking: absent
+  data_practices:
+    publisher_direct_external_network: false
+    telemetry: []
+    third_party_account: none
+    user_content_sharing: none
+    commercial_features: []
+    sensitive_data_categories: []
+  high_impact_decision_uses: []
+metadata:
+  icon: assets/icon.png
+  author: evcc.io (andig, naltatis, premultiply) and contributors; Nimi adaptation contributors
+  homepage_url: https://github.com/nimiplatform/evcc
+  support_url: https://github.com/nimiplatform/evcc/issues

@@ -1,0 +1,172 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Montserrat";
+  src: url("../assets/font/Montserrat-Medium.woff2") format("woff2");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Montserrat";
+  src: url("../assets/font/Montserrat-Bold.woff2") format("woff2");
+  font-weight: 700 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --evcc-green: #baffcb;
+  --evcc-dark-green: #0fde41;
+  --evcc-darker-green: #0ba631;
+  --evcc-darkest-green: #076f20;
+  --evcc-yellow: #faf000;
+  --evcc-dark-yellow: #ffcc00;
+  --evcc-darker-yellow: #ab8700;
+  --evcc-orange: #ff912f;
+  --evcc-red: #fc440f;
+  --evcc-co2: #00916e;
+
+  --evcc-bg: #f3f3f7;
+  --evcc-surface: #ffffff;
+  --evcc-surface-alt: #f7f8fc;
+  --evcc-border: rgba(40, 41, 62, 0.12);
+  --evcc-text: #28293e;
+  --evcc-muted: #64667a;
+  --evcc-primary: #0ba631;
+  --evcc-primary-fg: #ffffff;
+  --evcc-export-text: #9a7800;
+  --evcc-grid-badge: #e63908;
+  --evcc-grid-line: rgba(40, 41, 62, 0.25);
+  color-scheme: light;
+}
+
+:root.dark {
+  --evcc-bg: #010322;
+  --evcc-surface: #151630;
+  --evcc-surface-alt: #1d1e3e;
+  --evcc-border: rgba(255, 255, 255, 0.1);
+  --evcc-text: #ffffff;
+  --evcc-muted: #a2a4b8;
+  --evcc-primary: #0fde41;
+  --evcc-primary-fg: #010322;
+  --evcc-export-text: #faf000;
+  --evcc-grid-badge: #fc440f;
+  --evcc-grid-line: rgba(255, 255, 255, 0.18);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: "Montserrat", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background-color: var(--evcc-bg);
+  color: var(--evcc-text);
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.evcc-card {
+  background-color: var(--evcc-surface);
+  border: 1px solid var(--evcc-border);
+  border-radius: 14px;
+}
+
+.evcc-subcard {
+  background-color: var(--evcc-surface-alt);
+  border: 1px solid var(--evcc-border);
+  border-radius: 10px;
+}
+
+.evcc-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--evcc-border);
+  outline: none;
+  cursor: pointer;
+}
+
+.evcc-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: var(--evcc-primary);
+  border: 2px solid var(--evcc-surface);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--evcc-primary) 35%, transparent);
+  cursor: pointer;
+  transition: transform 120ms ease;
+}
+
+.evcc-range::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+.evcc-range::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: var(--evcc-primary);
+  border: 2px solid var(--evcc-surface);
+  cursor: pointer;
+}
+
+@keyframes evcc-flow-forward {
+  from {
+    stroke-dashoffset: 36;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes evcc-flow-reverse {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: 36;
+  }
+}
+
+.evcc-flow-line-forward {
+  stroke-dasharray: 8 10;
+  animation: evcc-flow-forward var(--flow-duration, 1.4s) linear infinite;
+}
+
+.evcc-flow-line-reverse {
+  stroke-dasharray: 8 10;
+  animation: evcc-flow-reverse var(--flow-duration, 1.4s) linear infinite;
+}
+
+@keyframes evcc-pulse-ring {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.8;
+  }
+}
+
+.evcc-pulse-ring {
+  animation: evcc-pulse-ring 2.6s ease-in-out infinite;
+}
