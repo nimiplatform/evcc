@@ -62,7 +62,21 @@ function unwrapEvccResult(raw: unknown): unknown {
 function parseLoadpoint(raw: Record<string, unknown>, index: number): EvccLoadpointState {
   const rawMode = typeof raw.mode === 'string' ? raw.mode.toLowerCase() : 'off';
   const mode: EvccChargeMode =
-    rawMode === 'now' || rawMode === 'minpv' || rawMode === 'pv' ? rawMode : 'off';
+    rawMode === 'now' || rawMode === 'minpv' || rawMode === 'pv' || rawMode === 'smart'
+      ? rawMode
+      : 'off';
+
+  const rawLimitSoc = toFinite(raw.limitSoc);
+  const effectiveLimitSoc = toFinite(raw.effectiveLimitSoc);
+  const vehicleLimitSoc = toFinite(raw.vehicleLimitSoc);
+  const limitSoc =
+    rawLimitSoc !== null && rawLimitSoc > 0
+      ? rawLimitSoc
+      : effectiveLimitSoc !== null && effectiveLimitSoc > 0
+        ? effectiveLimitSoc
+        : vehicleLimitSoc !== null && vehicleLimitSoc > 0
+          ? vehicleLimitSoc
+          : 100;
 
   return {
     id: index + 1,
@@ -76,7 +90,7 @@ function parseLoadpoint(raw: Record<string, unknown>, index: number): EvccLoadpo
     phasesConfigured: toFinite(raw.phasesConfigured) ?? 0,
     minCurrentA: toFinite(raw.minCurrent) ?? 6,
     maxCurrentA: toFinite(raw.maxCurrent) ?? 16,
-    limitSoc: toFinite(raw.limitSoc) ?? 100,
+    limitSoc,
     vehicleName: typeof raw.vehicleName === 'string' && raw.vehicleName ? raw.vehicleName : null,
     vehicleTitle: typeof raw.vehicleTitle === 'string' && raw.vehicleTitle ? raw.vehicleTitle : null,
     vehicleSoc: toFinite(raw.vehicleSoc),

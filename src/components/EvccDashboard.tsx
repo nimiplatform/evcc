@@ -289,8 +289,8 @@ export function EvccDashboard({
                       <div className="text-xs font-medium text-[var(--evcc-muted)]">
                         Charge Mode (current: <strong>{lp.mode.toUpperCase()}</strong>)
                       </div>
-                      <div className="grid grid-cols-4 gap-1.5 text-xs">
-                        {(['off', 'pv', 'minpv', 'now'] as const).map((mode) => (
+                      <div className="grid grid-cols-5 gap-1.5 text-xs">
+                        {(['off', 'smart', 'pv', 'minpv', 'now'] as const).map((mode) => (
                           <button
                             key={mode}
                             type="button"

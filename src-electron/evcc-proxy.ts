@@ -75,8 +75,8 @@ const BLOCKED_METADATA_HOSTS = new Set([
 ]);
 
 const ALLOWED_TARIFF_TYPES = new Set(['grid', 'feedin', 'co2', 'solar', 'planner']);
-const ALLOWED_CHARGE_MODES = new Set(['off', 'now', 'minpv', 'pv']);
-const ALLOWED_BATTERY_MODES = new Set(['normal', 'hold', 'charge']);
+const ALLOWED_CHARGE_MODES = new Set(['off', 'now', 'minpv', 'pv', 'smart']);
+const ALLOWED_BATTERY_MODES = new Set(['normal', 'hold', 'holddischarge', 'charge']);
 const ALLOWED_PHASES = new Set(['0', '1', '3']);
 const PERMANENTLY_FORBIDDEN_API_ROOTS = new Set(['system', 'db', 'config', 'settings', 'session']);
 

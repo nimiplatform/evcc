@@ -1,5 +1,5 @@
 export type EvccAuthMode = 'none' | 'api-key' | 'cookie';
-export type EvccChargeMode = 'off' | 'now' | 'minpv' | 'pv';
+export type EvccChargeMode = 'off' | 'now' | 'minpv' | 'pv' | 'smart';
 
 export interface EvccConnectionInfo {
   readonly serverUrl: string;

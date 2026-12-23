@@ -192,4 +192,72 @@ describe('evcc OpenAPI 3.1 protocol, fail-closed hardware safety guard, and safe
     expect(reloaded.getReconnectHint()?.reason).toBe('legacy-plaintext-purged');
     expect(await readFile(connFile, 'utf8')).not.toContain('plain_evcc');
   });
+
+  it('supports evcc 0.3xx smart charge mode, effectiveLimitSoc fallback when limitSoc is 0, and db:* vehicle identifiers', async () => {
+    const server = await startEvccTestServer();
+    servers.push(server);
+
+    const allowlist = new EvccOriginAllowlist(null, [server.baseUrl]);
+    const store = new EvccConnectionStore(null, allowlist, createMockCipher(true));
+    await store.save({ serverUrl: server.baseUrl, authMode: 'none' });
+
+    const proxyBase = encodeEvccProxyBaseUrl(server.baseUrl, RENDERER_ORIGIN);
+    const proxyFetch: typeof fetch = (input, init) => {
+      const req = new Request(input, init);
+      req.headers.set('origin', RENDERER_ORIGIN);
+      return handleEvccProxyRequest(req, {
+        allowlist,
+        activeServerUrl: store.get()?.serverUrl ?? null,
+        getActiveAuthHeaders: (origin) => store.getAuthHeadersForOrigin(origin),
+        getActiveServerBasePath: (origin) => store.getBasePathnameForOrigin(origin),
+        isHardwareControlUnlocked: () => true,
+        rendererOrigin: RENDERER_ORIGIN,
+      });
+    };
+
+    // Setting mode to smart must succeed through proxy and parse as 'smart' (not coerced to 'off')
+    await setLoadpointMode(proxyBase, 1, 'smart', { fetchImpl: proxyFetch });
+    const afterSmart = await fetchEvccLiveSnapshot(proxyBase, { fetchImpl: proxyFetch });
+    expect(afterSmart.loadpoints[0]?.mode).toBe('smart');
+
+    // Colon-delimited evcc 0.3xx DB vehicle IDs (e.g. db:16) must pass proxy validation
+    await expect(setVehicleMinSoc(proxyBase, 'db:16', 35, { fetchImpl: proxyFetch })).resolves.toEqual({
+      result: 35,
+    });
+
+    // When limitSoc is 0 (unset), parser must fall back to effectiveLimitSoc rather than reporting 0%
+    const customFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/api/state')) {
+        return Response.json({
+          siteTitle: 'Demo Mode',
+          version: '0.321.1',
+          currency: 'EUR',
+          pvPower: 326,
+          grid: { power: 0 },
+          homePower: 447,
+          battery: { power: 1405, soc: 72.5 },
+          loadpoints: [
+            {
+              title: 'Carport',
+              mode: 'smart',
+              connected: true,
+              charging: false,
+              limitSoc: 0,
+              effectiveLimitSoc: 90,
+              vehicleName: 'db:16',
+              vehicleTitle: 'blue e-Golf',
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/api/tariff/grid')) return Response.json({ rates: [] });
+      return Response.json([]);
+    };
+
+    const parsed = await fetchEvccLiveSnapshot(proxyBase, { fetchImpl: customFetch });
+    expect(parsed.loadpoints[0]?.mode).toBe('smart');
+    expect(parsed.loadpoints[0]?.limitSoc).toBe(90);
+    expect(parsed.loadpoints[0]?.vehicleName).toBe('db:16');
+  });
 });

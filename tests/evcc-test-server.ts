@@ -133,7 +133,7 @@ export async function startEvccTestServer(options: {
       ]);
     }
 
-    const modeMatch = parsed.pathname.match(/^\/api\/loadpoints\/(\d+)\/mode\/(off|now|minpv|pv)$/);
+    const modeMatch = parsed.pathname.match(/^\/api\/loadpoints\/(\d+)\/mode\/(off|now|minpv|pv|smart)$/);
     if (method === 'POST' && modeMatch) {
       const lp = loadpoints[Number(modeMatch[1]) - 1];
       if (!lp) return sendJson(res, 404, { error: 'Loadpoint not found' });
