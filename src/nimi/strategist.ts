@@ -1,391 +1,198 @@
-import type { NimiLocalAppTextMessage } from '@nimiplatform/sdk/app';
-import { summarizeChargingSessions } from '../evcc/analytics';
-import { getCurrencySymbol, parseClockToHour, solveOptimalChargingPlan } from '../evcc/optimizer';
-import {
-  clamp,
-  computeEnergyFlow,
-  formatHourToClock,
-  getLoadpointElectricalLimits,
-  roundTo,
-} from '../evcc/physics';
 import type {
-  AiChargePlanProposal,
-  AiSolarAuditReport,
-  ChargeMode,
-  EvccWorkspace,
-  LoadpointState,
-} from '../evcc/types';
+  NimiLocalAppTextMessage,
+  NimiLocalAppTextTurnEvent,
+  NimiLocalAppTextTurnInput,
+} from '@nimiplatform/sdk/app';
+import type { EvccLiveSnapshot } from '../evcc/types';
+import {
+  EVCC_AI_MAX_TOKENS,
+  getAccountEpoch,
+  getRequireRuntimeFn,
+  isNimiConnectionRequiredResult,
+  registerActiveNimiOperation,
+  SLOT_ENERGY_OPTIMIZER,
+  type RequireRuntimeFn,
+} from './runtime';
 
-export const SAMPLE_TRIP_PROMPT =
-  'Need 85% battery by 07:30 tomorrow for a 260 km highway drive; prefer solar + cheapest night tariff under €0.14/kWh';
+export const STRATEGIST_SAFETY_NOTICE =
+  'Read-Only Hardware Advisory — AI Tariff & Charging Plan Advisor analyzes live evcc telemetry and dynamic tariffs, but NEVER modifies charger mode, current, phases, SoC limits, or battery controls.';
 
-export const SAMPLE_AUDIT_PROMPT =
-  'Audit my logged charging sessions, solar self-consumption share, and home battery reserve to minimize evening peak grid imports.';
+export const STRATEGIST_QUICK_PROMPTS = [
+  {
+    id: 'surplus-plan',
+    label: 'Solar surplus vs grid plan',
+    prompt:
+      'Review my live PV power, grid import/export, battery SoC, and upcoming grid tariffs to recommend the lowest-cost EV charging window.',
+  },
+  {
+    id: 'session-audit',
+    label: 'Audit solar share & CO2',
+    prompt:
+      'Analyze my recent real charging sessions for solar self-consumption percentage, average cost per kWh, and CO2 intensity.',
+  },
+  {
+    id: 'loadpoint-review',
+    label: 'Loadpoint mode check',
+    prompt:
+      'Check my active loadpoint settings (mode, min/max current, limit SoC) against current solar surplus and explain safe adjustments I can make manually.',
+  },
+] as const;
 
-function extractJsonObject(rawText: string): Record<string, unknown> | null {
-  const trimmed = rawText.trim();
-  if (!trimmed) return null;
+export type StrategistStreamResult =
+  | { readonly status: 'completed'; readonly text: string }
+  | { readonly status: 'canceled'; readonly text: string }
+  | { readonly status: 'connection-required' }
+  | { readonly status: 'failed'; readonly message: string; readonly text: string };
 
-  const candidates: string[] = [];
-  const fencedMatches = [...trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
-  for (const match of fencedMatches) {
-    if (match[1]?.trim()) candidates.push(match[1].trim());
-  }
-  candidates.push(trimmed);
-
-  const firstBrace = trimmed.indexOf('{');
-  const lastBrace = trimmed.lastIndexOf('}');
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
-  }
-
-  for (const candidate of candidates) {
-    try {
-      const parsed = JSON.parse(candidate) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      // Try next candidate
-    }
-  }
-  return null;
+export interface StreamStrategistOptions {
+  readonly prompt: string;
+  readonly snapshot: EvccLiveSnapshot | null;
+  readonly serverOrigin?: string | null;
+  readonly signal?: AbortSignal;
+  readonly onDelta?: (chunk: string, fullText: string) => void;
+  readonly requireRuntimeFn?: RequireRuntimeFn;
 }
 
-function normalizeMode(raw: unknown, fallback: ChargeMode = 'minpv'): ChargeMode {
-  if (typeof raw !== 'string') return fallback;
-  const normalized = raw.trim().toLowerCase().replace(/[\s_-]+/g, '');
-  if (normalized === 'off' || normalized === 'stop' || normalized === 'disabled') return 'off';
-  if (normalized === 'pv' || normalized === 'solar' || normalized === 'pvonly') return 'pv';
-  if (
-    normalized === 'minpv' ||
-    normalized === 'min+pv' ||
-    normalized === 'minandpv' ||
-    normalized === 'smart' ||
-    normalized === 'ecopv'
-  ) {
-    return 'minpv';
-  }
-  if (normalized === 'now' || normalized === 'fast' || normalized === 'boost') return 'now';
-  return fallback;
-}
-
-function normalizeClock(raw: unknown, fallback: string): string {
-  if (typeof raw !== 'string') return fallback;
-  const match = /(\d{1,2}):(\d{2})/.exec(raw.trim());
-  if (!match) return fallback;
-  const hh = Number.parseInt(match[1]!, 10);
-  const mm = Number.parseInt(match[2]!, 10);
-  if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
-    return fallback;
-  }
-  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-}
-
-function parseFiniteNumber(raw: unknown): number | null {
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
-  if (typeof raw === 'string') {
-    const cleaned = raw.replace(/[^0-9.-]/g, '');
-    const parsed = Number.parseFloat(cleaned);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return null;
-}
-
-/**
- * Builds grounded prompt messages for the Trip & Tariff Charge Plan Builder.
- */
-export function buildTripPlanMessages(
-  workspace: EvccWorkspace,
-  activeLoadpoint: LoadpointState,
-  userPrompt: string,
+export function buildStrategistMessages(
+  prompt: string,
+  snapshot: EvccLiveSnapshot | null,
+  serverOrigin?: string | null,
 ): readonly NimiLocalAppTextMessage[] {
-  const flow = computeEnergyFlow(workspace);
-  const limits = getLoadpointElectricalLimits(activeLoadpoint);
-  const sym = getCurrencySymbol(workspace.currency);
-  const neededKwh = roundTo(
-    (Math.max(0, activeLoadpoint.targetSocPct - activeLoadpoint.currentSocPct) / 100) *
-      activeLoadpoint.batteryCapacityKwh,
-    1,
-  );
-  const baselinePlan = solveOptimalChargingPlan({
-    forecast: workspace.hourlyForecast,
-    neededKwh: Math.max(neededKwh, 15),
-    maxChargeKw: limits.maxChargeKw,
-    currentHour: Math.floor(workspace.simulator.hourOfDay),
-    departureHour: parseClockToHour(activeLoadpoint.departureTime, 7),
-    maxGridPrice: activeLoadpoint.maxGridPrice,
+  const context = snapshot
+    ? {
+        connected: true,
+        serverOrigin: serverOrigin ?? null,
+        fetchedAt: snapshot.fetchedAt,
+        siteTitle: snapshot.siteTitle,
+        evccVersion: snapshot.version,
+        currency: snapshot.currency,
+        powerFlowsW: {
+          pvPowerW: snapshot.pvPowerW,
+          gridPowerW: snapshot.gridPowerW,
+          homePowerW: snapshot.homePowerW,
+          batteryPowerW: snapshot.batteryPowerW,
+          batterySocPercent: snapshot.batterySoc,
+          batteryMode: snapshot.batteryMode,
+        },
+        currentTariffs: {
+          gridPrice: snapshot.tariffGrid,
+          feedInPrice: snapshot.tariffFeedIn,
+          co2GramsPerKwh: snapshot.tariffCo2,
+        },
+        loadpoints: snapshot.loadpoints,
+        upcomingTariffSlots: snapshot.gridForecast.slice(0, 16),
+        recentSessions: snapshot.sessions.slice(0, 12),
+      }
+    : {
+        connected: false,
+        note: 'No live evcc host is currently connected. Do not fabricate solar PV output, tariffs, or vehicle SoC.',
+      };
+
+  return [
+    {
+      role: 'system',
+      text: [
+        'You are the evcc AI Tariff & Charging Plan Advisor.',
+        'STRICT HARDWARE SAFETY BOUNDARY: You are strictly read-only. NEVER claim to have changed charger modes, current limits, phases, SoC limits, or inverter settings.',
+        'Base every recommendation strictly on the live evcc telemetry and tariff JSON provided below.',
+      ].join('\n'),
+    },
+    {
+      role: 'user',
+      text: [
+        `Question: ${prompt.trim() || 'Recommend an optimal solar & dynamic-tariff EV charging plan.'}`,
+        '',
+        'Live evcc Telemetry Context (read-only snapshot, credentials excluded):',
+        JSON.stringify(context, null, 2),
+      ].join('\n'),
+    },
+  ];
+}
+
+export async function streamStrategistAdvice(
+  options: StreamStrategistOptions,
+): Promise<StrategistStreamResult> {
+  const startEpoch = getAccountEpoch();
+  const requireFn = getRequireRuntimeFn(options.requireRuntimeFn);
+  const runtime = await requireFn({
+    feature: 'AI Tariff & Charging Plan Advisor',
+    action: 'ai',
+    slotId: SLOT_ENERGY_OPTIMIZER,
+    ...(options.signal ? { signal: options.signal } : {}),
   });
 
-  const cheapestHours = [...workspace.hourlyForecast]
-    .sort((a, b) => a.gridPrice - b.gridPrice)
-    .slice(0, 6)
-    .map((h) => `${h.label}=${sym}${h.gridPrice.toFixed(2)}/kWh`);
+  if (startEpoch !== getAccountEpoch()) return { status: 'canceled', text: '' };
+  if (isNimiConnectionRequiredResult(runtime) || !runtime.ok) return { status: 'connection-required' };
 
-  const peakSolarHours = [...workspace.hourlyForecast]
-    .sort((a, b) => b.solarKw - a.solarKw)
-    .slice(0, 5)
-    .map((h) => `${h.label}=${h.solarKw.toFixed(1)}kW`);
+  const { scope } = runtime;
+  if (options.signal?.aborted || scope.signal.aborted) return { status: 'canceled', text: '' };
 
-  const contextJson = {
-    site: workspace.siteTitle,
-    currency: workspace.currency,
-    currentClock: formatHourToClock(workspace.simulator.hourOfDay),
-    liveTelemetry: {
-      pvProductionKw: flow.pvProductionKw,
-      homeLoadKw: flow.homeLoadKw,
-      batterySocPct: workspace.simulator.batterySocPct,
-      gridPowerKw: flow.gridPowerKw,
-      currentTariff: flow.currentTariffPrice,
-    },
-    activeLoadpoint: {
-      id: activeLoadpoint.id,
-      title: activeLoadpoint.title,
-      vehicleName: activeLoadpoint.vehicleName,
-      batteryCapacityKwh: activeLoadpoint.batteryCapacityKwh,
-      currentSocPct: activeLoadpoint.currentSocPct,
-      targetSocPct: activeLoadpoint.targetSocPct,
-      mode: activeLoadpoint.mode,
-      maxChargeKw: limits.maxChargeKw,
-      departureTime: activeLoadpoint.departureTime,
-      maxGridPrice: activeLoadpoint.maxGridPrice,
-    },
-    cheapestTariffHours: cheapestHours,
-    peakSolarHours,
-    solverBaseline: {
-      estimatedCost: baselinePlan.totalCost,
-      weightedSolarSharePct: baselinePlan.weightedSolarSharePct,
-      savingsVsPeak: baselinePlan.estimatedSavings,
-    },
+  const turnInput: NimiLocalAppTextTurnInput = {
+    selection: { slotId: SLOT_ENERGY_OPTIMIZER },
+    messages: buildStrategistMessages(options.prompt, options.snapshot, options.serverOrigin),
+    maxTokens: EVCC_AI_MAX_TOKENS,
+    temperature: 0.3,
   };
 
-  const systemPrompt = [
-    'You are the evcc AI Solar & EV Charge Strategist.',
-    'Produce a practical, physics-grounded EV charging schedule tailored to the user’s trip constraint, active vehicle battery capacity, solar PV forecast, and dynamic hourly tariff.',
-    'Choose one authentic evcc charge mode: "off", "pv" (pure solar surplus), "minpv" (solar surplus + off-peak minimum guarantee), or "now" (immediate fast charging).',
-    'Respond with a brief summary followed by a ```json``` fenced block matching this exact schema:',
-    '{',
-    '  "mode": "pv" | "minpv" | "now" | "off",',
-    '  "targetSocPct": 85,',
-    '  "departureTime": "07:30",',
-    '  "maxGridPrice": 0.14,',
-    '  "estimatedCost": 2.45,',
-    '  "estimatedSolarSharePct": 62,',
-    '  "rationale": "Concise 2-sentence explanation of why this mode, target SoC, and tariff cap fit the trip.",',
-    '  "scheduleTips": [',
-    '    "Solar midday window 11:00–15:00 covers initial 16 kWh at zero grid spend",',
-    '    "Night off-peak window 02:00–05:00 tops up remaining kWh under cap"',
-    '  ]',
-    '}',
-    'Use targetSocPct between 50 and 100, departureTime in HH:MM 24h format, and positive numbers for maxGridPrice and estimatedCost.',
-  ].join('\n');
+  let fullText = '';
+  let aborted = false;
+  let cancelStreamFn: (() => Promise<void>) | null = null;
 
-  const promptText = userPrompt.trim() || SAMPLE_TRIP_PROMPT;
-
-  return [
-    { role: 'system', text: systemPrompt },
-    {
-      role: 'user',
-      text: [
-        `Trip / Charging Constraint: ${promptText}`,
-        '',
-        'Current evcc Telemetry & Tariff Context JSON:',
-        JSON.stringify(contextJson, null, 2),
-      ].join('\n'),
-    },
-  ];
-}
-
-/**
- * Parses a structured JSON charge plan proposal from AI output.
- * Returns null if no valid JSON object with plan parameters can be extracted.
- */
-export function parseAiChargePlan(
-  rawText: string,
-  activeLoadpoint: LoadpointState,
-  generatedAt: string = new Date().toISOString(),
-): AiChargePlanProposal | null {
-  const obj = extractJsonObject(rawText);
-  if (!obj) return null;
-
-  const rawSoc = parseFiniteNumber(obj.targetSocPct ?? obj.target_soc_pct ?? obj.targetSoc);
-  const rawMaxPrice = parseFiniteNumber(obj.maxGridPrice ?? obj.max_grid_price ?? obj.priceCap);
-  const hasMode = typeof obj.mode === 'string' && obj.mode.trim().length > 0;
-
-  if (!hasMode && rawSoc === null && rawMaxPrice === null) {
-    return null;
-  }
-
-  const mode = normalizeMode(obj.mode, activeLoadpoint.mode === 'off' ? 'minpv' : activeLoadpoint.mode);
-  const targetSocPct =
-    rawSoc !== null ? Math.round(clamp(rawSoc, 50, 100)) : activeLoadpoint.targetSocPct;
-  const departureTime = normalizeClock(
-    obj.departureTime ?? obj.departure_time,
-    activeLoadpoint.departureTime,
-  );
-  const maxGridPrice =
-    rawMaxPrice !== null && rawMaxPrice > 0
-      ? roundTo(clamp(rawMaxPrice, 0.04, 1.5), 2)
-      : activeLoadpoint.maxGridPrice;
-
-  const parsedCost = parseFiniteNumber(obj.estimatedCost ?? obj.estimated_cost);
-  const estimatedCost =
-    parsedCost !== null && parsedCost >= 0 ? roundTo(parsedCost, 2) : 0;
-
-  const parsedSolarShare = parseFiniteNumber(
-    obj.estimatedSolarSharePct ?? obj.estimated_solar_share_pct ?? obj.solarSharePct,
-  );
-  const estimatedSolarSharePct =
-    parsedSolarShare !== null ? Math.round(clamp(parsedSolarShare, 0, 100)) : 50;
-
-  const rationale =
-    typeof obj.rationale === 'string' && obj.rationale.trim()
-      ? obj.rationale.trim()
-      : rawText.replace(/```[\s\S]*?```/g, '').trim().slice(0, 320) ||
-        'Optimized charging mode and grid price cap for your departure window.';
-
-  const rawTips = Array.isArray(obj.scheduleTips ?? obj.schedule_tips)
-    ? ((obj.scheduleTips ?? obj.schedule_tips) as unknown[])
-    : [];
-  const scheduleTips = rawTips
-    .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
-    .map((t) => t.trim())
-    .slice(0, 5);
-
-  const loadpointId =
-    typeof obj.loadpointId === 'string' && obj.loadpointId.trim()
-      ? obj.loadpointId.trim()
-      : activeLoadpoint.id;
-
-  return {
-    loadpointId,
-    mode,
-    targetSocPct,
-    departureTime,
-    maxGridPrice,
-    estimatedCost,
-    estimatedSolarSharePct,
-    rationale,
-    scheduleTips,
-    generatedAt,
-    rawText,
-  };
-}
-
-/**
- * Builds grounded prompt messages for the Monthly Energy & Solar Self-Consumption Audit.
- */
-export function buildSolarAuditMessages(
-  workspace: EvccWorkspace,
-  userQuestion: string,
-): readonly NimiLocalAppTextMessage[] {
-  const summary = summarizeChargingSessions(workspace.sessions);
-  const byMode: Record<string, { sessions: number; kwh: number }> = {};
-  for (const s of workspace.sessions) {
-    const bucket = byMode[s.mode] ?? { sessions: 0, kwh: 0 };
-    bucket.sessions += 1;
-    bucket.kwh = roundTo(bucket.kwh + s.energyKwh, 1);
-    byMode[s.mode] = bucket;
-  }
-
-  const contextJson = {
-    site: workspace.siteTitle,
-    currency: workspace.currency,
-    pvPeakKw: workspace.simulator.pvPeakKw,
-    batteryCapacityKwh: workspace.simulator.batteryCapacityKwh,
-    batteryReserveSocPct: workspace.simulator.batteryReserveSocPct,
-    publicFastRate: workspace.publicFastRate,
-    ledgerSummary: summary,
-    modeBreakdown: byMode,
-    recentSessions: workspace.sessions.slice(0, 8).map((s) => ({
-      date: s.startedAt.slice(0, 10),
-      vehicle: s.vehicleName,
-      mode: s.mode,
-      energyKwh: s.energyKwh,
-      solarSharePct: s.solarSharePct,
-      gridPrice: s.gridPricePerKwh,
-      gridCost: s.gridCost,
-      co2AvoidedKg: s.co2AvoidedKg,
-    })),
+  const cancelStream = () => {
+    if (aborted) return;
+    aborted = true;
+    void cancelStreamFn?.().catch(() => undefined);
   };
 
-  const systemPrompt = [
-    'You are the evcc Monthly Energy & Solar Self-Consumption Auditor.',
-    'Analyze the user’s logged EV charging sessions, solar share percentage, tariff spend, and home battery configuration.',
-    'Respond with a concise executive takeaway followed by a ```json``` fenced block matching this exact schema:',
-    '{',
-    '  "score": 84,',
-    '  "headline": "Strong solar capture with room to shift evening fast charges",',
-    '  "findings": ["Bullet finding 1 grounded in exact numbers", "Bullet finding 2"],',
-    '  "recommendations": [',
-    '    { "title": "Shift urgent evening top-ups to Min+PV + night cap", "impact": "Save ~€18/mo", "detail": "Concrete action" }',
-    '  ],',
-    '  "suggestedMode": "pv" | "minpv" | "now" | "off",',
-    '  "suggestedMaxGridPrice": 0.14',
-    '}',
-  ].join('\n');
+  const unregister = registerActiveNimiOperation(cancelStream);
+  options.signal?.addEventListener('abort', cancelStream, { once: true });
+  scope.signal.addEventListener('abort', cancelStream, { once: true });
 
-  return [
-    { role: 'system', text: systemPrompt },
-    {
-      role: 'user',
-      text: [
-        `Audit Focus: ${userQuestion.trim() || SAMPLE_AUDIT_PROMPT}`,
-        '',
-        'Charging Ledger & HEMS Context JSON:',
-        JSON.stringify(contextJson, null, 2),
-      ].join('\n'),
-    },
-  ];
-}
+  try {
+    const stream = await scope.client.ai.text.streamTurn(turnInput);
+    cancelStreamFn = () => Promise.resolve(stream.cancel());
 
-export function parseSolarAudit(
-  rawText: string,
-  generatedAt: string = new Date().toISOString(),
-): AiSolarAuditReport | null {
-  const obj = extractJsonObject(rawText);
-  if (!obj) return null;
+    if (aborted || startEpoch !== getAccountEpoch() || options.signal?.aborted || scope.signal.aborted) {
+      await Promise.resolve(stream.cancel()).catch(() => undefined);
+      return { status: 'canceled', text: fullText };
+    }
 
-  const rawScore = parseFiniteNumber(obj.score);
-  const headline = typeof obj.headline === 'string' ? obj.headline.trim() : '';
-  const rawFindings = Array.isArray(obj.findings) ? obj.findings : [];
-  const rawRecs = Array.isArray(obj.recommendations) ? obj.recommendations : [];
-
-  if (rawScore === null && !headline && rawFindings.length === 0 && rawRecs.length === 0) {
-    return null;
+    for await (const event of stream as AsyncIterable<NimiLocalAppTextTurnEvent>) {
+      if (aborted || startEpoch !== getAccountEpoch() || options.signal?.aborted || scope.signal.aborted) {
+        await Promise.resolve(stream.cancel()).catch(() => undefined);
+        return { status: 'canceled', text: fullText };
+      }
+      if (event.type === 'delta' && event.text) {
+        fullText += event.text;
+        options.onDelta?.(event.text, fullText);
+      } else if (event.type === 'failed') {
+        const hint = event.actionHint ? ` (${event.actionHint})` : '';
+        return {
+          status: 'failed',
+          message: `${event.reasonCode || 'AI Charging Advisor failed'}${hint}`,
+          text: fullText,
+        };
+      } else if (event.type === 'completed') {
+        return startEpoch !== getAccountEpoch()
+          ? { status: 'canceled', text: '' }
+          : { status: 'completed', text: fullText };
+      }
+    }
+    return aborted || startEpoch !== getAccountEpoch()
+      ? { status: 'canceled', text: '' }
+      : { status: 'completed', text: fullText };
+  } catch (error) {
+    if (aborted || startEpoch !== getAccountEpoch() || options.signal?.aborted || scope.signal.aborted) {
+      return { status: 'canceled', text: fullText };
+    }
+    return {
+      status: 'failed',
+      message: error instanceof Error ? error.message : String(error),
+      text: fullText,
+    };
+  } finally {
+    unregister();
+    options.signal?.removeEventListener('abort', cancelStream);
+    scope.signal.removeEventListener('abort', cancelStream);
   }
-
-  const score = rawScore !== null ? Math.round(clamp(rawScore, 0, 100)) : 78;
-  const findings = rawFindings
-    .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
-    .map((f) => f.trim())
-    .slice(0, 6);
-
-  const recommendations: { title: string; impact: string; detail: string }[] = [];
-  for (const item of rawRecs) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    const title = typeof rec.title === 'string' ? rec.title.trim() : '';
-    if (!title) continue;
-    const impact = typeof rec.impact === 'string' ? rec.impact.trim() : 'Optimization';
-    const detail = typeof rec.detail === 'string' ? rec.detail.trim() : '';
-    recommendations.push({ title, impact, detail });
-  }
-
-  const suggestedMode =
-    typeof obj.suggestedMode === 'string' ? normalizeMode(obj.suggestedMode, 'pv') : undefined;
-  const parsedCap = parseFiniteNumber(obj.suggestedMaxGridPrice);
-  const suggestedMaxGridPrice =
-    parsedCap !== null && parsedCap > 0 ? roundTo(clamp(parsedCap, 0.04, 1.5), 2) : undefined;
-
-  return {
-    score,
-    headline: headline || 'Solar self-consumption & dynamic tariff audit complete',
-    findings,
-    recommendations: recommendations.slice(0, 5),
-    suggestedMode,
-    suggestedMaxGridPrice,
-    generatedAt,
-    rawText,
-  };
 }

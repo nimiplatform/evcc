@@ -2,52 +2,51 @@ schema_version: 2
 manifest_role: submitted-input
 profile: standalone
 app_id: io.github.nimiplatform.evcc
-public_slug: evcc
 carriers:
-  - managed-web
-  - web
-routing_mode: spa
+  - native
 surface_tone: auto
 access_mode: guest-preview
 locales:
   en:
     display_name: evcc
-    summary: Local-first solar EV charging and home energy studio with live animated Energy Flow, surplus-PV simulator, 1P/3P wallbox modes, 24h dynamic tariff optimizer, CO2 sessions ledger, on-demand AI Charge Strategist, and cross-app energy integration.
+    summary: Native self-hosted evcc Solar & EV Charging Companion connecting to /api/state, /api/sessions, and /api/tariff/* with live telemetry polling, fail-closed hardware write locks, safeStorage auth custody, and read-only AI Tariff & Charging Plan Advisor.
   zh:
-    display_name: evcc 光伏充电与家庭能源工作室
-    summary: 本地优先的光伏 EV 充电与家庭能源工作室，提供实时动态能量流、余电光伏模拟、1P/3P 充电桩控制、24 小时分时电价优化、充电与减碳台账、按需 AI 充电策略师及跨应用能源集成。
+    display_name: evcc 光伏充电与家庭能源伴侣
+    summary: 原生桌面版自托管 evcc 光伏 EV 充电伴侣，直连 /api/state、/api/sessions 与 /api/tariff/*，提供实时光伏/电网/储能/充电桩遥测、默认锁定的硬件写入安全守卫、safeStorage 凭据保护与只读 AI 电价充电策略顾问。
 app_access:
   - runtime.consume
-  - integration.provide
 ai_slots:
   - slot_id: energy_optimizer
     capability_contract: text.generate
-    label: AI Solar & EV Charge Strategist
-    description: Builds structured EV charging schedules from natural-language trip constraints and dynamic grid tariffs, and audits charging sessions for solar self-consumption and cost savings.
+    label: AI Tariff & Charging Plan Advisor
+    description: Strictly read-only advisor grounded in live evcc PV, battery, loadpoint, tariff, and session telemetry. Never sends charger or inverter hardware commands.
     required: true
-remote_access:
-  mode: direct
 storage_policy:
-  kind: nimi-mediated-default
-build:
-  output_dir: dist/renderer
-  build_command: pnpm run build
-  test_command: pnpm run test:app
-  targets:
-    desktop-universal:
-      payload_path: dist/renderer
-      runtime_entry: payload/index.html
-      build_command: pnpm run build
-    web:
-      payload_path: dist-web
-      runtime_entry: payload/index.html
-      build_command: pnpm run build:web
+  kind: app-owned-os-storage
+  os_storage_disclosure:
+    - path_pattern: Electron userData within the Nimi host profile (evcc-companion/connection.json)
+      purpose: Stores your configured self-hosted evcc server URL (e.g. http://evcc.local:7070), optional auth mode, label, and Electron safeStorage-encrypted API key or session JWT (atomic 0600 writes, never plaintext)
+      expected_size_band: Under 64 KiB
+    - path_pattern: Electron userData within the Nimi host profile (evcc-companion/proxy-allowlist.json)
+      purpose: Machine-local allowlist restricting the main-process evcc API proxy strictly to your configured evcc server origin
+      expected_size_band: Under 64 KiB
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:4482
-  web:
-    command: pnpm run dev:web-renderer
-    local_port: 4482
+    host_source_directory: src-electron
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build:electron:production
+  test_command: pnpm run test:app
+  targets:
+    windows-x86_64:
+      payload_path: dist-electron-package/evcc-nimi-shell-win32-x64
+      runtime_entry: payload/evcc-nimi-shell.exe
+      build_command: pnpm run build:electron:production
+    macos-aarch64:
+      payload_path: dist-electron-package/evcc-nimi-shell-darwin-arm64
+      runtime_entry: payload/evcc-nimi-shell.app/Contents/MacOS/evcc-nimi-shell
+      build_command: pnpm run build:electron:production
 safety_profile:
   intended_audience: general
   content_descriptors: []
@@ -64,9 +63,9 @@ safety_profile:
         export_visible_marking: absent
         machine_readable_marking: absent
   data_practices:
-    publisher_direct_external_network: false
+    publisher_direct_external_network: true
     telemetry: []
-    third_party_account: none
+    third_party_account: optional
     user_content_sharing: none
     commercial_features: []
     sensitive_data_categories: []
