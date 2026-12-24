@@ -27,4 +27,4 @@ Connect directly to your own self-hosted **evcc** Home Energy Management System 
 ## Limits and help
 
 - Dangerous administrative endpoints (`/api/system/shutdown`, `/api/db/reset`, `/api/db/restore`, `/api/config/*`, `/api/auth/password`) are unconditionally blocked by the companion proxy.
-- Adapted under the MIT License from [evcc](https://github.com/evcc-io/evcc). Report Nimi companion issues at [nimiplatform/evcc](https://github.com/nimiplatform/evcc/issues).
+- Adapted under the MIT License from [evcc](https://github.com/evcc-io/evcc). Report Nimi companion issues on the [Nimi issue tracker](https://github.com/nimiplatform/nimi/issues).
